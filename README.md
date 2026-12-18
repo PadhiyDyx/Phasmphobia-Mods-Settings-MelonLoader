@@ -1,3 +1,5 @@
+**Language:** English | [Русский](README.ru.md)
+
 # PhasmoModManager
 
 A journal-styled Mod Manager for **Phasmophobia** built on **MelonLoader**. It lists all loaded mods and plugins and lets you configure their settings in-game with zero hard dependencies.
@@ -41,7 +43,8 @@ After a successful build, `PhasmoModManager.dll` is automatically copied into `<
 
 ## Documentation for Mod Developers
 
-For details on the `#mm` settings standard, category matching, supported types, and C# code examples, see the documentation:
+For details on the `#mm` settings standard, category matching, supported types, and C# code examples, see the Wiki:
 
-- [GitHub Wiki (Mod Settings & Categories Guide)](https://github.com/PadhiyDyx/Phasmphobia-Mods-Settings-MelonLoader/wiki)
+- [GitHub Wiki (English)](https://github.com/PadhiyDyx/Phasmphobia-Mods-Settings-MelonLoader/wiki)
+- [GitHub Wiki (Русский)](https://github.com/PadhiyDyx/Phasmphobia-Mods-Settings-MelonLoader/wiki/Home-RU)
 - [Local Copy (wiki/Mod-Settings-Guide.md)](wiki/Mod-Settings-Guide.md)
