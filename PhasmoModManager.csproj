@@ -7,6 +7,7 @@
     <AssemblyName>PhasmoModManager</AssemblyName>
     <RootNamespace>PhasmoModManager</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
     <!-- Путь к папке игры. Поменяйте на свой или передайте: dotnet build -p:PhasmoPath="D:\Games\Phasmophobia" -->
     <PhasmoPath Condition="'$(PhasmoPath)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Phasmophobia</PhasmoPath>
   </PropertyGroup>

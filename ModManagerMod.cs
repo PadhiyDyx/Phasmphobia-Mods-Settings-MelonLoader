@@ -1,24 +1,23 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using MelonLoader;
-using MelonLoader.Utils;
 using System.IO;
+using System.Linq;
 using System.Text;
 using Il2Cpp;
 using Il2CppTMPro;
+using MelonLoader;
+using MelonLoader.Utils;
 using UnityEngine;
 using UnityEngine.Events;
-using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
-[assembly: MelonInfo(typeof(PhasmoModManager.ModManagerMod), "Mod Manager", "1.0.0", "You")]
+[assembly: MelonInfo(typeof(PhasmoModManager.ModManagerMod), "Mod Manager", "1.0.0", "PadhiyDyx")]
 [assembly: MelonGame("Kinetic Games", "Phasmophobia")]
 
 namespace PhasmoModManager
 {
     /// <summary>
-    /// Мод-менеджер в стиле журнала Phasmophobia.
+    /// Мод-менеджер в стиле журнала Phasmophobia, встроенный прямо в 3D-журнал Pause Menu.
     ///
     /// СТАНДАРТ НАСТРОЕК (ничего подключать не нужно, только MelonPreferences):
     ///   Другой мод создаёт категорию MelonPreferences с Identifier == имени мода
@@ -28,175 +27,755 @@ namespace PhasmoModManager
     ///     cat.CreateEntry("Enabled", true, "Включить мод", description: "Включить мод #mm");
     ///     cat.CreateEntry("Speed", 1.5f, "Скорость", description: "#mm");
     ///
-    ///   Поддерживаются: bool (On/Off), int/float (− / +), enum (переключение по кругу).
+    ///   Поддерживаются: bool (On/Off), int/float (- / +), enum (переключение по кругу).
     ///   Текст до/после "#mm" используется как подпись строки (если пусто - DisplayName).
-    ///   Хоткей: F10 (открыть/закрыть), Esc закрывает.
+    ///   Хоткей: F10 (открыть/закрыть), F9 (дамп UI).
     /// </summary>
     public class ModManagerMod : MelonMod
     {
         private const string Tag = "#mm";
         private const KeyCode ToggleKey = KeyCode.F10;
+        private const string ButtonName = "ModManagerButton";
+        private const string PageName = "ModManagerPage";
+        private const string RightPageName = "ModManagerRightPage";
+        private const int MaxRowsPerPage = 4;
 
         private MelonPreferences_Category _own;
         private MelonPreferences_Entry<bool> _showAll;
-        private MelonPreferences_Entry<bool> _showButton;
-        private MelonPreferences_Entry<string> _anchorText;
+
         private float _nextScan;
-        private bool _injectedEver;
-        private bool _esWasEnabled;
-        private const string ButtonName = "ModManagerButton";
+        private bool _pageOpen;
+        private bool _pausedByUs;
+        private int _selectedMod;
+        private int _modPage;
+        private int _setPage;
+        private bool _shiftHeld;
 
-        private bool _open;
-        private bool _prevCursorVisible;
-        private CursorLockMode _prevLock;
+        // Ссылки на родные объекты Pause Menu
+        private PauseMenuController _pmc;
+        private GameObject _pauseHome;
+        private GameObject _pauseRoot;
+        private GameObject _btnTemplate;
+        private GameObject _leftPage;
+        private GameObject _rightPage;
+        private TMP_FontAsset _gameFont;
+        private Sprite _darkTapeSprite;
+        private Color _darkTapeColor = new Color(0.24f, 0.24f, 0.24f, 0.96f);
 
-        private int _selected;
-        private Vector2 _listScroll, _setScroll;
-
-        private Texture2D _paper, _paperDark, _tapeDark, _tapeLight, _line, _dim;
-        private GUIStyle _title, _label, _small, _tapeOn, _tapeOff, _rowSel, _tab;
-        private bool _stylesReady;
-        private Font _font;
+        private static readonly Color TapeActiveColor = new Color(0.18f, 0.18f, 0.18f, 0.94f);
+        private static readonly Color TapeInactiveColor = new Color(0.84f, 0.79f, 0.68f, 0.82f);
+        private static readonly Color TapeTabColor = new Color(0.88f, 0.84f, 0.74f, 0.90f);
+        private static readonly Color InkColor = new Color(0.10f, 0.09f, 0.08f, 1f);
+        private static readonly Color SubInkColor = new Color(0.32f, 0.29f, 0.25f, 1f);
+        private static readonly Color RuleLineColor = new Color(0.45f, 0.41f, 0.34f, 0.45f);
 
         public override void OnInitializeMelon()
         {
             _own = MelonPreferences.CreateCategory("ModManager", "Mod Manager");
             _showAll = _own.CreateEntry("ShowAllPreferences", false,
-                "Показывать все настройки модов (не только с тегом #mm)");
-            _showButton = _own.CreateEntry("ShowMenuButton", true,
-                "Показывать кнопку Mods, когда виден курсор (меню)");
-            _anchorText = _own.CreateEntry("PauseMenuAnchorButtonText", "Resume",
-                "Текст кнопки Pause Menu, которая клонируется для кнопки Mods (если не находится - смените)");
-            LoggerInstance.Msg($"F9 - дамп UI в UserData\\ModManager_UIDump.txt. Mod Manager загружен.");
-            LoggerInstance.Msg($"Mod Manager загружен. Нажмите {ToggleKey} для открытия.");
+                display_name: "Показывать все настройки",
+                description: "Показывать все настройки #mm");
+            LoggerInstance.Msg("Mod Manager загружен. Кнопка Mods добавится в Pause Menu, хоткей F10.");
         }
 
         public override void OnUpdate()
         {
             if (Time.unscaledTime >= _nextScan)
             {
-                _nextScan = Time.unscaledTime + 1f;
-                try { TryInjectPauseButton(); }
+                _nextScan = Time.unscaledTime + 0.5f;
+                try { TryInjectIntoPauseMenu(); }
                 catch (Exception ex) { LoggerInstance.Warning("Inject: " + ex.Message); }
             }
 
-            // Игра может повторно захватывать курсор - удерживаем свободным, пока открыто.
-            if (_open)
+            // Если игрок закрыл журнал через ESC или кнопку вкладки - синхронно закрываем нашу страницу
+            if (_pageOpen && (_pauseRoot == null || !_pauseRoot.activeInHierarchy))
             {
-                Cursor.visible = true;
-                Cursor.lockState = CursorLockMode.None;
+                CloseModPage(resumeGame: false);
             }
         }
 
-        private void SetOpen(bool value)
+        public override void OnGUI()
         {
-            if (value == _open) return;
-            _open = value;
-            if (_open)
+            var ev = Event.current;
+            if (ev == null) return;
+            _shiftHeld = ev.shift;
+            if (ev.type != EventType.KeyDown) return;
+
+            if (ev.keyCode == KeyCode.F9)
             {
-                _prevCursorVisible = Cursor.visible;
-                _prevLock = Cursor.lockState;
-                // Отключаем EventSystem, чтобы клики не проваливались в меню под окном (IMGUI от него не зависит)
-                if (EventSystem.current != null) { _esWasEnabled = EventSystem.current.enabled; EventSystem.current.enabled = false; }
-                Cursor.visible = true;
-                Cursor.lockState = CursorLockMode.None;
+                DumpUi();
+                ev.Use();
+            }
+            else if (ev.keyCode == ToggleKey)
+            {
+                ToggleByHotkey();
+                ev.Use();
+            }
+        }
+
+        private void ToggleByHotkey()
+        {
+            if (_pageOpen)
+            {
+                CloseModPage(resumeGame: _pausedByUs);
+                return;
+            }
+
+            var pmc = UnityEngine.Object.FindObjectOfType<PauseMenuController>();
+            if (pmc == null) return;
+
+            bool alreadyPaused = pmc.mainMenu != null && pmc.mainMenu.activeInHierarchy;
+            if (!alreadyPaused)
+            {
+                try { pmc.Pause(); _pausedByUs = true; }
+                catch { _pausedByUs = false; }
             }
             else
             {
-                Cursor.visible = _prevCursorVisible;
-                Cursor.lockState = _prevLock;
-                if (EventSystem.current != null && _esWasEnabled) EventSystem.current.enabled = true;
-                MelonPreferences.Save();
+                _pausedByUs = false;
+            }
+
+            TryInjectIntoPauseMenu();
+            OpenModPage();
+        }
+
+        // ------------------------------------------------------------ внедрение в Pause Menu
+
+        private void TryInjectIntoPauseMenu()
+        {
+            var pmc = UnityEngine.Object.FindObjectOfType<PauseMenuController>();
+            if (pmc == null || pmc.mainMenu == null || !pmc.mainMenu.activeInHierarchy) return;
+
+            _pmc = pmc;
+            _pauseHome = pmc.mainMenu;
+            _pauseRoot = _pauseHome.transform.parent != null ? _pauseHome.transform.parent.gameObject : null;
+
+            var homeTransform = _pauseHome.transform;
+            if (homeTransform.Find(ButtonName) == null)
+            {
+                var resumeTr = homeTransform.Find("Resume");
+                var optionsTr = homeTransform.Find("Options");
+                var leaveTr = homeTransform.Find("Leave");
+                var tpl = leaveTr ?? optionsTr ?? resumeTr;
+                if (tpl == null) return;
+
+                _btnTemplate = tpl.gameObject;
+                var titleTmp = _pauseHome.GetComponentInChildren<TMP_Text>(true);
+                if (titleTmp != null) _gameFont = titleTmp.font;
+                FindVanillaDarkTape();
+
+                var clone = UnityEngine.Object.Instantiate(_btnTemplate, homeTransform);
+                clone.name = ButtonName;
+                clone.SetActive(true);
+                clone.transform.localScale = tpl.localScale;
+                clone.transform.localRotation = tpl.localRotation;
+                clone.transform.SetAsLastSibling();
+
+                StripNonTextScripts(clone);
+                SetButtonText(clone, "Mods");
+                RebindButton(clone, () =>
+                {
+                    _pausedByUs = false;
+                    OpenModPage();
+                });
+
+                // Ставим кнопку Mods на место Leave, а Leave сдвигаем на один шаг ниже (Mods перед Выйти из игры)
+                if (_pauseHome.GetComponent<LayoutGroup>() == null)
+                {
+                    var rt = clone.GetComponent<RectTransform>();
+                    var tplRt = tpl.GetComponent<RectTransform>();
+                    rt.sizeDelta = tplRt.sizeDelta;
+                    rt.anchorMin = tplRt.anchorMin;
+                    rt.anchorMax = tplRt.anchorMax;
+                    rt.pivot = tplRt.pivot;
+
+                    float step = 80f;
+                    if (optionsTr != null && leaveTr != null)
+                        step = Math.Abs(optionsTr.GetComponent<RectTransform>().anchoredPosition.y -
+                                        leaveTr.GetComponent<RectTransform>().anchoredPosition.y);
+                    else if (resumeTr != null && optionsTr != null)
+                        step = Math.Abs(resumeTr.GetComponent<RectTransform>().anchoredPosition.y -
+                                        optionsTr.GetComponent<RectTransform>().anchoredPosition.y);
+                    if (step < 20f) step = 80f;
+
+                    if (leaveTr != null)
+                    {
+                        var leaveRt = leaveTr.GetComponent<RectTransform>();
+                        rt.anchoredPosition = leaveRt.anchoredPosition;
+                        leaveRt.anchoredPosition = new Vector2(leaveRt.anchoredPosition.x, leaveRt.anchoredPosition.y - step);
+                        leaveTr.SetAsLastSibling();
+                    }
+                    else
+                    {
+                        rt.anchoredPosition = new Vector2(tplRt.anchoredPosition.x, tplRt.anchoredPosition.y - step);
+                    }
+                    LoggerInstance.Msg($"Кнопка Mods добавлена перед Leave (y={rt.anchoredPosition.y:0.#}, step={step:0.#}).");
+                }
+                else
+                {
+                    if (leaveTr != null) clone.transform.SetSiblingIndex(leaveTr.GetSiblingIndex());
+                    LayoutRebuilder.ForceRebuildLayoutImmediate(_pauseHome.GetComponent<RectTransform>());
+                    LoggerInstance.Msg($"Кнопка Mods добавлена в LayoutGroup '{_pauseHome.name}' перед Leave.");
+                }
             }
         }
 
-        // ------------------------------------------------------------ кнопка в Pause Menu
+        // ------------------------------------------------------------ родные страницы в журнале
 
-        private static string TextOf(GameObject go)
+        private void OpenModPage()
         {
-            var tmp = go.GetComponentInChildren<TMP_Text>(true);
-            if (tmp != null) return tmp.text;
-            var t = go.GetComponentInChildren<Text>(true);
-            return t != null ? t.text : null;
+            if (_pauseHome == null || _pauseRoot == null || _btnTemplate == null) return;
+            EnsurePagesCreated();
+            if (_leftPage == null || _rightPage == null) return;
+
+            _pauseHome.SetActive(false);
+            _leftPage.SetActive(true);
+            _rightPage.SetActive(true);
+            _pageOpen = true;
+            RefreshPages();
         }
 
-        private static void SetText(GameObject go, string s)
+        private void CloseModPage(bool resumeGame)
+        {
+            _pageOpen = false;
+            if (_leftPage != null) _leftPage.SetActive(false);
+            if (_rightPage != null) _rightPage.SetActive(false);
+            if (_pauseHome != null && _pauseRoot != null && _pauseRoot.activeInHierarchy)
+                _pauseHome.SetActive(true);
+
+            MelonPreferences.Save();
+
+            if (resumeGame && _pmc != null)
+            {
+                _pausedByUs = false;
+                try { _pmc.Resume(); } catch { }
+            }
+        }
+
+        private void EnsurePagesCreated()
+        {
+            if (_leftPage != null && _rightPage != null) return;
+
+            var parent = _pauseRoot.transform;
+            var existingL = parent.Find(PageName);
+            var existingR = parent.Find(RightPageName);
+            if (existingL != null && existingR != null)
+            {
+                _leftPage = existingL.gameObject;
+                _rightPage = existingR.gameObject;
+                return;
+            }
+
+            var homeRt = _pauseHome.GetComponent<RectTransform>();
+
+            _leftPage = new GameObject(PageName);
+            _leftPage.transform.SetParent(parent, false);
+            var lRt = _leftPage.AddComponent<RectTransform>();
+            CopyRect(homeRt, lRt);
+            _leftPage.SetActive(false);
+
+            _rightPage = new GameObject(RightPageName);
+            _rightPage.transform.SetParent(parent, false);
+            var rRt = _rightPage.AddComponent<RectTransform>();
+            CopyRect(homeRt, rRt);
+            // Если 1 Pause Home смещён влево, зеркалим его на правую страницу книги; иначе сдвигаем вправо
+            float mirrorX = Math.Abs(homeRt.anchoredPosition.x) > 30f ? -homeRt.anchoredPosition.x : homeRt.anchoredPosition.x + Math.Max(homeRt.rect.width, 420f);
+            rRt.anchoredPosition = new Vector2(mirrorX, homeRt.anchoredPosition.y);
+            _rightPage.SetActive(false);
+        }
+
+        private static void CopyRect(RectTransform src, RectTransform dst)
+        {
+            dst.anchorMin = src.anchorMin;
+            dst.anchorMax = src.anchorMax;
+            dst.pivot = src.pivot;
+            dst.sizeDelta = src.sizeDelta;
+            dst.anchoredPosition = src.anchoredPosition;
+            dst.localRotation = src.localRotation;
+            dst.localScale = src.localScale;
+        }
+
+        private float MeasureBaseFont()
+        {
+            if (_btnTemplate != null)
+            {
+                var t = _btnTemplate.GetComponentInChildren<TMP_Text>(true);
+                if (t != null)
+                {
+                    float fs = t.enableAutoSizing ? Math.Max(t.fontSize, t.fontSizeMax * 0.75f) : t.fontSize;
+                    if (fs > 10f) return fs;
+                }
+            }
+            return 42f;
+        }
+
+        private void RefreshPages()
+        {
+            ClearChildren(_leftPage.transform);
+            ClearChildren(_rightPage.transform);
+
+            var mods = GetMods();
+            if (_selectedMod >= mods.Count) _selectedMod = 0;
+
+            var lRect = _leftPage.GetComponent<RectTransform>().rect;
+            float pageW = Math.Max(lRect.width, 650f);
+            float pageH = Math.Max(lRect.height, 850f);
+            float padX = pageW * 0.07f;
+            float innerW = pageW - padX * 2f;
+
+            float baseFs = MeasureBaseFont();
+            float tplH = _btnTemplate != null ? Math.Max(_btnTemplate.GetComponent<RectTransform>().rect.height, 64f) : 72f;
+            float rowStep = Math.Max(tplH * 1.22f, pageH * 0.112f);
+            float topY = pageH * 0.40f;
+            float subY = topY - baseFs * 1.40f;
+            float bottomY = -pageH * 0.41f;
+
+            // --- Левая страница: заголовок и список модов в стиле журнала ---
+            CreateText(_leftPage.transform, "Mod Manager", baseFs * 1.20f, InkColor, TextAlignmentOptions.MidlineLeft,
+                new Vector2(0f, topY), new Vector2(innerW, baseFs * 1.5f));
+
+            CreateTapeStrip(_leftPage.transform, new Vector2(-innerW * 0.28f, subY), new Vector2(innerW * 0.38f, tplH * 0.60f), TapeTabColor);
+            CreateText(_leftPage.transform, $"Mods ({mods.Count})", baseFs * 0.72f, InkColor, TextAlignmentOptions.Center,
+                new Vector2(-innerW * 0.28f, subY), new Vector2(innerW * 0.38f, tplH * 0.60f));
+
+            CreateTapeStrip(_leftPage.transform, new Vector2(innerW * 0.28f, subY), new Vector2(innerW * 0.34f, tplH * 0.60f), TapeTabColor);
+            CreateText(_leftPage.transform, "Status", baseFs * 0.72f, InkColor, TextAlignmentOptions.Center,
+                new Vector2(innerW * 0.28f, subY), new Vector2(innerW * 0.34f, tplH * 0.60f));
+            CreateRuleLine(_leftPage.transform, subY - tplH * 0.36f, innerW);
+
+            float listStartY = subY - rowStep * 0.90f;
+            float leftSafeBottom = bottomY + rowStep * (mods.Count > MaxRowsPerPage ? 1.55f : 0.75f);
+            int modsPerPage = Math.Clamp((int)Math.Floor((listStartY - leftSafeBottom) / rowStep) + 1, 3, MaxRowsPerPage);
+
+            int maxModPages = Math.Max(1, (int)Math.Ceiling(mods.Count / (double)modsPerPage));
+            _modPage = Math.Clamp(_modPage, 0, maxModPages - 1);
+            int start = _modPage * modsPerPage;
+            int end = Math.Min(mods.Count, start + modsPerPage);
+
+            float badgeW = innerW * 0.28f;
+            float badgeH = tplH * 0.70f;
+            float nameW = innerW - badgeW - pageW * 0.03f;
+            float nameX = -innerW * 0.5f + nameW * 0.5f;
+            float badgeX = innerW * 0.5f - badgeW * 0.5f;
+            float rowY = listStartY;
+
+            for (int i = start; i < end; i++)
+            {
+                int idx = i;
+                var m = mods[i];
+                bool sel = i == _selectedMod;
+
+                CreateTextButton(_leftPage.transform, (sel ? "> " : "") + m.Name, sel,
+                    new Vector2(nameX, rowY), new Vector2(nameW, rowStep * 0.80f), baseFs * 0.84f,
+                    () => { _selectedMod = idx; _setPage = 0; RefreshPages(); });
+
+                CreateTapeButton(_leftPage.transform, "Always On", true,
+                    new Vector2(badgeX, rowY), new Vector2(badgeW, badgeH), baseFs * 0.58f, null);
+
+                CreateRuleLine(_leftPage.transform, rowY - rowStep * 0.48f, innerW);
+                rowY -= rowStep;
+            }
+
+            if (maxModPages > 1)
+            {
+                DrawPaginator(_leftPage.transform, bottomY + rowStep * 0.90f, pageW, badgeH, baseFs, _modPage, maxModPages,
+                    p => { _modPage = p; RefreshPages(); });
+            }
+
+            CreateTapeButton(_leftPage.transform, "Back", false,
+                new Vector2(0, bottomY), new Vector2(innerW * 0.42f, tplH * 0.84f), baseFs * 0.88f,
+                () => CloseModPage(resumeGame: _pausedByUs), InkColor);
+
+            // --- Правая страница: настройки выбранного мода ---
+            if (mods.Count == 0)
+            {
+                CreateText(_rightPage.transform, "No mods loaded", baseFs, SubInkColor, TextAlignmentOptions.Center,
+                    Vector2.zero, new Vector2(innerW, 90f));
+                return;
+            }
+
+            var mod = mods[_selectedMod];
+            CreateText(_rightPage.transform, mod.Name, baseFs * 1.15f, InkColor, TextAlignmentOptions.MidlineLeft,
+                new Vector2(0f, topY), new Vector2(innerW, baseFs * 1.45f), autoSize: true);
+
+            // Settings слева + автор/версия справа на той же строке (без наложения!)
+            CreateTapeStrip(_rightPage.transform, new Vector2(-innerW * 0.28f, subY), new Vector2(innerW * 0.40f, tplH * 0.60f), TapeTabColor);
+            CreateText(_rightPage.transform, "Settings", baseFs * 0.72f, InkColor, TextAlignmentOptions.Center,
+                new Vector2(-innerW * 0.28f, subY), new Vector2(innerW * 0.40f, tplH * 0.60f));
+            CreateText(_rightPage.transform, $"by {mod.Author} v{mod.Version}{(mod.IsPlugin ? " [plugin]" : "")}",
+                baseFs * 0.54f, SubInkColor, TextAlignmentOptions.MidlineRight,
+                new Vector2(innerW * 0.23f, subY), new Vector2(innerW * 0.50f, tplH * 0.60f), autoSize: true);
+            CreateRuleLine(_rightPage.transform, subY - tplH * 0.36f, innerW);
+
+            var settings = GetSettings(mod);
+            if (settings.Count == 0)
+            {
+                CreateText(_rightPage.transform,
+                    "Нет настроек Mod Manager\n(добавьте #mm в Description записи MelonPreferences)",
+                    baseFs * 0.68f, SubInkColor, TextAlignmentOptions.Center,
+                    new Vector2(0, 0), new Vector2(innerW, pageH * 0.22f));
+                return;
+            }
+
+            float rightSafeBottom = bottomY + rowStep * 0.80f;
+            int setPerPage = Math.Clamp((int)Math.Floor((listStartY - rightSafeBottom) / rowStep) + 1, 3, MaxRowsPerPage);
+
+            int maxSetPages = Math.Max(1, (int)Math.Ceiling(settings.Count / (double)setPerPage));
+            _setPage = Math.Clamp(_setPage, 0, maxSetPages - 1);
+            int sStart = _setPage * setPerPage;
+            int sEnd = Math.Min(settings.Count, sStart + setPerPage);
+
+            float ctrlW = innerW * 0.40f;
+            float lblW = innerW - ctrlW - pageW * 0.03f;
+            float lblX = -innerW * 0.5f + lblW * 0.5f;
+            float ctrlCenterX = innerW * 0.5f - ctrlW * 0.5f;
+            float sy = listStartY;
+
+            for (int i = sStart; i < sEnd; i++)
+            {
+                var e = settings[i];
+                CreateText(_rightPage.transform, Caption(e), baseFs * 0.74f, InkColor, TextAlignmentOptions.MidlineLeft,
+                    new Vector2(lblX, sy), new Vector2(lblW, rowStep * 0.84f), autoSize: true, minFsRatio: 0.78f);
+                BuildSettingControl(_rightPage.transform, e, sy, ctrlCenterX, ctrlW, badgeH, baseFs);
+                CreateRuleLine(_rightPage.transform, sy - rowStep * 0.48f, innerW);
+                sy -= rowStep;
+            }
+
+            if (maxSetPages > 1)
+            {
+                DrawPaginator(_rightPage.transform, bottomY, pageW, badgeH, baseFs, _setPage, maxSetPages,
+                    p => { _setPage = p; RefreshPages(); });
+            }
+
+            // Кнопка сброса настроек текущего мода (справа вверху, не мешает пагинатору)
+            CreateTapeButton(_rightPage.transform, "Reset", false,
+                new Vector2(innerW * 0.5f - badgeW * 0.40f, topY), new Vector2(badgeW * 0.80f, badgeH * 0.88f), baseFs * 0.56f,
+                () => ResetModSettings(settings), InkColor);
+        }
+
+        private void ResetModSettings(List<MelonPreferences_Entry> settings)
+        {
+            foreach (var e in settings)
+            {
+                try { e.ResetToDefault(); }
+                catch (Exception ex) { LoggerInstance.Warning($"Reset {e.Identifier}: {ex.Message}"); }
+            }
+            MelonPreferences.Save();
+            RefreshPages();
+        }
+
+        private void DrawPaginator(Transform parent, float y, float pageW, float btnH, float baseFs, int page, int totalPages, Action<int> onPage)
+        {
+            bool fast = totalPages > 3;
+            float stepX = pageW * 0.13f;
+            if (fast)
+            {
+                CreateTapeButton(parent, "<<", page > 0, new Vector2(-stepX * 2f, y), new Vector2(btnH * 1.15f, btnH), baseFs * 0.68f,
+                    () => onPage(Math.Max(0, page - 5)));
+            }
+            CreateTapeButton(parent, "<", page > 0, new Vector2(-stepX, y), new Vector2(btnH, btnH), baseFs * 0.75f,
+                () => { if (page > 0) onPage(page - 1); });
+
+            CreateText(parent, $"{page + 1} / {totalPages}", baseFs * 0.72f, SubInkColor, TextAlignmentOptions.Center,
+                new Vector2(0f, y), new Vector2(pageW * 0.15f, btnH), autoSize: true);
+
+            CreateTapeButton(parent, ">", page + 1 < totalPages, new Vector2(stepX, y), new Vector2(btnH, btnH), baseFs * 0.75f,
+                () => { if (page + 1 < totalPages) onPage(page + 1); });
+            if (fast)
+            {
+                CreateTapeButton(parent, ">>", page + 1 < totalPages, new Vector2(stepX * 2f, y), new Vector2(btnH * 1.15f, btnH), baseFs * 0.68f,
+                    () => onPage(Math.Min(totalPages - 1, page + 5)));
+            }
+        }
+
+        private void BuildSettingControl(Transform parent, MelonPreferences_Entry e, float y, float centerX, float ctrlW, float btnH, float baseFs)
+        {
+            object v = e.BoxedValue;
+
+            if (v is bool b)
+            {
+                float halfW = (ctrlW - ctrlW * 0.08f) * 0.5f;
+                float gap = ctrlW * 0.04f;
+                CreateTapeButton(parent, "On", b, new Vector2(centerX - halfW * 0.5f - gap, y), new Vector2(halfW, btnH), baseFs * 0.70f,
+                    () => { ApplyPref(e, true); RefreshPages(); });
+                CreateTapeButton(parent, "Off", !b, new Vector2(centerX + halfW * 0.5f + gap, y), new Vector2(halfW, btnH), baseFs * 0.70f,
+                    () => { ApplyPref(e, false); RefreshPages(); });
+            }
+            else if (v is int iv)
+            {
+                int step = _shiftHeld ? 10 : 1;
+                float arrowW = Math.Min(btnH * 1.05f, ctrlW * 0.24f);
+                CreateTapeButton(parent, "<", true, new Vector2(centerX - ctrlW * 0.5f + arrowW * 0.5f, y), new Vector2(arrowW, btnH), baseFs * 0.75f,
+                    () => { ApplyPref(e, iv - step); RefreshPages(); });
+                CreateText(parent, iv.ToString(), baseFs * 0.78f, InkColor, TextAlignmentOptions.Center,
+                    new Vector2(centerX, y), new Vector2(ctrlW - arrowW * 2.2f, btnH), autoSize: true);
+                CreateTapeButton(parent, ">", true, new Vector2(centerX + ctrlW * 0.5f - arrowW * 0.5f, y), new Vector2(arrowW, btnH), baseFs * 0.75f,
+                    () => { ApplyPref(e, iv + step); RefreshPages(); });
+            }
+            else if (v is float fv)
+            {
+                float step = _shiftHeld ? 1.0f : 0.1f;
+                float arrowW = Math.Min(btnH * 1.05f, ctrlW * 0.24f);
+                CreateTapeButton(parent, "<", true, new Vector2(centerX - ctrlW * 0.5f + arrowW * 0.5f, y), new Vector2(arrowW, btnH), baseFs * 0.75f,
+                    () => { ApplyPref(e, (float)Math.Round(fv - step, 2)); RefreshPages(); });
+                CreateText(parent, fv.ToString("0.0#"), baseFs * 0.78f, InkColor, TextAlignmentOptions.Center,
+                    new Vector2(centerX, y), new Vector2(ctrlW - arrowW * 2.2f, btnH), autoSize: true);
+                CreateTapeButton(parent, ">", true, new Vector2(centerX + ctrlW * 0.5f - arrowW * 0.5f, y), new Vector2(arrowW, btnH), baseFs * 0.75f,
+                    () => { ApplyPref(e, (float)Math.Round(fv + step, 2)); RefreshPages(); });
+            }
+            else if (v is double dv)
+            {
+                double step = _shiftHeld ? 1.0 : 0.1;
+                float arrowW = Math.Min(btnH * 1.05f, ctrlW * 0.24f);
+                CreateTapeButton(parent, "<", true, new Vector2(centerX - ctrlW * 0.5f + arrowW * 0.5f, y), new Vector2(arrowW, btnH), baseFs * 0.75f,
+                    () => { ApplyPref(e, Math.Round(dv - step, 2)); RefreshPages(); });
+                CreateText(parent, dv.ToString("0.0#"), baseFs * 0.78f, InkColor, TextAlignmentOptions.Center,
+                    new Vector2(centerX, y), new Vector2(ctrlW - arrowW * 2.2f, btnH), autoSize: true);
+                CreateTapeButton(parent, ">", true, new Vector2(centerX + ctrlW * 0.5f - arrowW * 0.5f, y), new Vector2(arrowW, btnH), baseFs * 0.75f,
+                    () => { ApplyPref(e, Math.Round(dv + step, 2)); RefreshPages(); });
+            }
+            else if (v != null && v.GetType().IsEnum)
+            {
+                var vals = Enum.GetValues(v.GetType());
+                int idx = Array.IndexOf(vals, v);
+                float arrowW = Math.Min(btnH * 1.05f, ctrlW * 0.24f);
+                CreateTapeButton(parent, "<", true, new Vector2(centerX - ctrlW * 0.5f + arrowW * 0.5f, y), new Vector2(arrowW, btnH), baseFs * 0.75f,
+                    () => { ApplyPref(e, vals.GetValue((idx - 1 + vals.Length) % vals.Length)); RefreshPages(); });
+                CreateText(parent, v.ToString(), baseFs * 0.74f, InkColor, TextAlignmentOptions.Center,
+                    new Vector2(centerX, y), new Vector2(ctrlW - arrowW * 2.2f, btnH), autoSize: true);
+                CreateTapeButton(parent, ">", true, new Vector2(centerX + ctrlW * 0.5f - arrowW * 0.5f, y), new Vector2(arrowW, btnH), baseFs * 0.75f,
+                    () => { ApplyPref(e, vals.GetValue((idx + 1) % vals.Length)); RefreshPages(); });
+            }
+        }
+
+        private void CreateTextButton(Transform parent, string text, bool selected, Vector2 pos, Vector2 size, float fontSize, Action onClick)
+        {
+            var go = UnityEngine.Object.Instantiate(_btnTemplate, parent);
+            go.SetActive(true);
+            StripNonTextScripts(go);
+            SetButtonText(go, text);
+
+            var rt = go.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            rt.localScale = Vector3.one;
+
+            var img = go.GetComponent<Image>();
+            if (img != null) img.color = selected ? new Color(0.86f, 0.82f, 0.72f, 0.45f) : new Color(1f, 1f, 1f, 0.01f);
+
+            foreach (var tmp in go.GetComponentsInChildren<TMP_Text>(true))
+            {
+                tmp.fontSize = fontSize;
+                tmp.color = InkColor;
+                tmp.alignment = TextAlignmentOptions.MidlineLeft;
+                tmp.enableAutoSizing = false;
+            }
+
+            RebindButton(go, onClick);
+        }
+
+        private void ApplyPref(MelonPreferences_Entry e, object nv)
+        {
+            try
+            {
+                e.BoxedValue = nv;
+                MelonPreferences.Save();
+            }
+            catch (Exception ex) { LoggerInstance.Warning($"Pref {e.Identifier}: {ex.Message}"); }
+        }
+
+        // ------------------------------------------------------------ UI-хелперы (клонирование стиля игры)
+
+        private void FindVanillaDarkTape()
+        {
+            if (_darkTapeSprite != null) return;
+            if (_pmc != null && _pmc.optionsMenu != null)
+            {
+                foreach (var b in _pmc.optionsMenu.GetComponentsInChildren<Button>(true))
+                {
+                    if (b == null) continue;
+                    var img = b.GetComponent<Image>();
+                    var tmp = b.GetComponentInChildren<TMP_Text>(true);
+                    string t = tmp != null ? (tmp.text ?? "").Trim() : "";
+                    if (img != null && img.sprite != null && (t == "<" || t == ">" || t == "Вкл" || t == "On"))
+                    {
+                        _darkTapeSprite = img.sprite;
+                        // Если сам спрайт уже тёмный (r/g/b ~ white tint), оставляем его родной цвет
+                        _darkTapeColor = (img.color.r + img.color.g + img.color.b) < 1.5f
+                            ? img.color
+                            : new Color(0.25f, 0.25f, 0.25f, 0.96f);
+                        return;
+                    }
+                }
+            }
+            // Запасной нейтрально-серый текстурный спрайт (чтобы бежевый скотч не давал коричневый оттенок)
+            var tex = new Texture2D(64, 32, TextureFormat.RGBA32, false);
+            var pixels = new Color[64 * 32];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                float n = ((i * 37) % 13) * 0.004f;
+                pixels[i] = new Color(0.95f - n, 0.95f - n, 0.95f - n, 1f);
+            }
+            tex.SetPixels(pixels);
+            tex.Apply();
+            tex.hideFlags = HideFlags.HideAndDontSave;
+            _darkTapeSprite = Sprite.Create(tex, new Rect(0, 0, 64, 32), new Vector2(0.5f, 0.5f));
+            _darkTapeSprite.hideFlags = HideFlags.HideAndDontSave;
+        }
+
+        private void CreateTapeButton(Transform parent, string text, bool activeStyle, Vector2 pos, Vector2 size, float fontSize, Action onClick, Color? customTextColor = null)
+        {
+            var go = UnityEngine.Object.Instantiate(_btnTemplate, parent);
+            go.SetActive(true);
+            StripNonTextScripts(go);
+            SetButtonText(go, text);
+
+            var rt = go.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            rt.localScale = Vector3.one;
+
+            var img = go.GetComponent<Image>();
+            if (img != null)
+            {
+                if (activeStyle)
+                {
+                    if (_darkTapeSprite != null) img.sprite = _darkTapeSprite;
+                    img.color = _darkTapeColor;
+                }
+                else
+                {
+                    img.color = TapeInactiveColor;
+                }
+            }
+
+            foreach (var tmp in go.GetComponentsInChildren<TMP_Text>(true))
+            {
+                tmp.fontSize = fontSize;
+                tmp.color = customTextColor ?? (activeStyle ? Color.white : new Color(0.96f, 0.94f, 0.89f, 0.95f));
+                tmp.enableAutoSizing = false;
+            }
+
+            var btn = go.GetComponent<Button>();
+            if (btn != null)
+            {
+                // Отключаем ColorTint, чтобы Button не перекрашивал скотч в блёклый цвет
+                btn.transition = Selectable.Transition.None;
+                if (onClick != null)
+                {
+                    RebindButton(go, onClick);
+                }
+                else
+                {
+                    UnityEngine.Object.Destroy(btn);
+                }
+            }
+        }
+
+        private void CreateTapeStrip(Transform parent, Vector2 pos, Vector2 size, Color color)
+        {
+            var go = UnityEngine.Object.Instantiate(_btnTemplate, parent);
+            go.SetActive(true);
+            StripNonTextScripts(go);
+            var btn = go.GetComponent<Button>();
+            if (btn != null) UnityEngine.Object.Destroy(btn);
+            SetButtonText(go, "");
+
+            var rt = go.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+            rt.localScale = Vector3.one;
+
+            var img = go.GetComponent<Image>();
+            if (img != null) { img.color = color; img.raycastTarget = false; }
+        }
+
+        private void CreateRuleLine(Transform parent, float y, float width)
+        {
+            var go = new GameObject("MM_Rule");
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = new Vector2(0f, y);
+            rt.sizeDelta = new Vector2(width, 2f);
+            var img = go.AddComponent<Image>();
+            img.color = RuleLineColor;
+            img.raycastTarget = false;
+        }
+
+        private void CreateText(Transform parent, string text, float fontSize, Color color, TextAlignmentOptions align, Vector2 pos, Vector2 size, bool autoSize = false, float minFsRatio = 0.55f)
+        {
+            var go = new GameObject("MM_Text");
+            go.transform.SetParent(parent, false);
+            var rt = go.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = pos;
+            rt.sizeDelta = size;
+
+            var tmp = go.AddComponent<TextMeshProUGUI>();
+            if (_gameFont != null) tmp.font = _gameFont;
+            tmp.text = text;
+            tmp.fontSize = fontSize;
+            tmp.enableAutoSizing = autoSize;
+            if (autoSize)
+            {
+                tmp.fontSizeMin = Math.Max(12f, fontSize * minFsRatio);
+                tmp.fontSizeMax = fontSize;
+            }
+            tmp.color = color;
+            tmp.alignment = align;
+            tmp.enableWordWrapping = true;
+            tmp.raycastTarget = false;
+        }
+
+        private static void ClearChildren(Transform t)
+        {
+            for (int i = t.childCount - 1; i >= 0; i--)
+                UnityEngine.Object.Destroy(t.GetChild(i).gameObject);
+        }
+
+        private static void StripNonTextScripts(GameObject go)
+        {
+            // Удаляем скрипты локализации/кастомные контроллеры с клона, оставляя Button, Image и TMP_Text
+            foreach (var mb in go.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (mb == null) continue;
+                if (mb.TryCast<Button>() != null || mb.TryCast<Image>() != null || mb.TryCast<TMP_Text>() != null || mb.TryCast<Text>() != null)
+                    continue;
+                UnityEngine.Object.Destroy(mb);
+            }
+        }
+
+        private static void SetButtonText(GameObject go, string s)
         {
             foreach (var tmp in go.GetComponentsInChildren<TMP_Text>(true)) tmp.text = s;
             foreach (var t in go.GetComponentsInChildren<Text>(true)) t.text = s;
         }
 
-        /// <summary>
-        /// Берём реальный Il2Cpp.PauseMenuController (из Assembly-CSharp): его поле mainMenu - страница
-        /// Pause Menu с кнопками. Берём там кнопку-шаблон (та, что вызывает метод "Options", иначе первую),
-        /// клонируем её рядом (тот же родитель, стиль, шрифт, спрайты) и подменяем текст и onClick.
-        /// </summary>
-        private Button FindTemplate(GameObject mainMenu)
+        private static void RebindButton(GameObject go, Action onClick)
         {
-            Button first = null;
-            foreach (var bt in mainMenu.GetComponentsInChildren<Button>(true))
-            {
-                if (bt == null || bt.name == ButtonName) continue;
-                if (first == null) first = bt;
-                var ev = bt.onClick;
-                for (int i = 0; i < ev.GetPersistentEventCount(); i++)
-                {
-                    string mn = ev.GetPersistentMethodName(i);
-                    if (mn == "Options" || mn == "Resume") return bt;
-                }
-            }
-            return first;
+            var btn = go.GetComponent<Button>();
+            if (btn == null) return;
+            btn.onClick = new Button.ButtonClickedEvent();
+            btn.onClick.AddListener((UnityAction)onClick);
+            btn.interactable = true;
         }
 
-        private void TryInjectPauseButton()
-        {
-            var pmc = UnityEngine.Object.FindObjectOfType<PauseMenuController>();
-            if (pmc == null || pmc.mainMenu == null) return;
-            var b = FindTemplate(pmc.mainMenu);
-            if (b == null) return;
+        // ------------------------------------------------------------ дамп UI (F9)
 
-            {
-                var parent = b.transform.parent;
-                if (parent == null || parent.Find(ButtonName) != null) return; // уже есть
-
-                var clone = UnityEngine.Object.Instantiate(b.gameObject, parent);
-                clone.name = ButtonName;
-                clone.SetActive(true);
-                SetText(clone, "Mods");
-                // Отключаем компоненты локализации, иначе они вернут старый текст кнопки
-                foreach (var mb in clone.GetComponentsInChildren<MonoBehaviour>(true))
-                    if (mb != null && mb.GetType().Name.Contains("Locali")) mb.enabled = false;
-
-                var btn = clone.GetComponent<Button>();
-                btn.onClick = new Button.ButtonClickedEvent(); // сбрасывает и постоянные (editor) слушатели
-                btn.onClick.AddListener((UnityAction)(() => SetOpen(true)));
-                btn.interactable = true;
-
-                // Позиция: если родитель не LayoutGroup - ставим под самой нижней кнопкой
-                if (parent.GetComponent<LayoutGroup>() == null)
-                {
-                    var rt = clone.GetComponent<RectTransform>();
-                    float lowest = float.MaxValue;
-                    for (int i = 0; i < parent.childCount; i++)
-                    {
-                        var c = parent.GetChild(i) as RectTransform;
-                        if (c == null || c.gameObject == clone || !c.gameObject.activeSelf) continue;
-                        if (c.GetComponentInChildren<Button>(true) == null) continue;
-                        lowest = Math.Min(lowest, c.anchoredPosition.y);
-                    }
-                    if (lowest < float.MaxValue)
-                        rt.anchoredPosition = new Vector2(rt.anchoredPosition.x, lowest - rt.rect.height * 1.15f);
-                }
-                var prt = parent as RectTransform;
-                if (prt != null) LayoutRebuilder.ForceRebuildLayoutImmediate(prt);
-
-                _injectedEver = true;
-                LoggerInstance.Msg($"Кнопка Mods добавлена в '{parent.name}' (клон '{b.name}').");
-                return;
-            }
-        }
-
-        /// <summary>F9: пишет иерархию всех активных Canvas (имена, компоненты, тексты) в файл.</summary>
         private void DumpUi()
         {
             try
@@ -224,11 +803,11 @@ namespace PhasmoModManager
             for (int i = 0; i < t.childCount; i++) Walk(t.GetChild(i), depth + 1, sb);
         }
 
-        // ------------------------------------------------------------ данные
+        // ------------------------------------------------------------ данные модов и настроек
 
         private class ModInfo
         {
-            public string Name, Author, Version, Desc;
+            public string Name, Author, Version;
             public bool IsPlugin;
         }
 
@@ -259,7 +838,7 @@ namespace PhasmoModManager
                     if (!tagged && !_showAll.Value) continue;
                     var t = e.BoxedValue?.GetType();
                     if (t == null) continue;
-                    if (t == typeof(bool) || t == typeof(int) || t == typeof(float) || t.IsEnum)
+                    if (t == typeof(bool) || t == typeof(int) || t == typeof(float) || t == typeof(double) || t.IsEnum)
                         res.Add(e);
                 }
             }
@@ -271,228 +850,6 @@ namespace PhasmoModManager
             string d = (e.Description ?? "").Replace(Tag, "").Trim();
             if (d.Length > 0) return d;
             return string.IsNullOrEmpty(e.DisplayName) ? e.Identifier : e.DisplayName;
-        }
-
-        // ------------------------------------------------------------ стили
-
-        private static Texture2D Tex(Color c)
-        {
-            var t = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            t.SetPixels(new[] { c, c, c, c });
-            t.Apply();
-            t.hideFlags = HideFlags.HideAndDontSave;
-            return t;
-        }
-
-        private void InitStyles()
-        {
-            if (_stylesReady && _paper != null) return;
-
-            _paper = Tex(new Color(0.93f, 0.89f, 0.79f));
-            _paperDark = Tex(new Color(0.80f, 0.75f, 0.64f));
-            _tapeDark = Tex(new Color(0.27f, 0.27f, 0.27f));
-            _tapeLight = Tex(new Color(0.88f, 0.84f, 0.74f));
-            _line = Tex(new Color(0.55f, 0.52f, 0.45f, 0.6f));
-            _dim = Tex(new Color(0f, 0f, 0f, 0.55f));
-
-            // Рукописный шрифт Windows (Ink Free - Win10+), запасной - Segoe Script.
-            try { _font = Font.CreateDynamicFontFromOSFont(new[] { "Ink Free", "Segoe Script", "Segoe Print", "Arial" }, 24); }
-            catch { _font = null; }
-
-            GUIStyle Make(int size, Color col, TextAnchor a, Texture2D bg = null)
-            {
-                var s = new GUIStyle();
-                s.font = _font;
-                s.fontSize = size;
-                s.alignment = a;
-                s.normal.textColor = col;
-                s.hover.textColor = col;
-                s.active.textColor = col;
-                if (bg != null) { s.normal.background = bg; s.hover.background = bg; s.active.background = bg; }
-                s.clipping = TextClipping.Clip;
-                return s;
-            }
-
-            var ink = new Color(0.08f, 0.08f, 0.08f);
-            _title = Make(30, ink, TextAnchor.MiddleLeft);
-            _label = Make(24, ink, TextAnchor.MiddleLeft);
-            _small = Make(18, new Color(0.3f, 0.28f, 0.24f), TextAnchor.MiddleLeft);
-            _tapeOn = Make(20, Color.white, TextAnchor.MiddleCenter, _tapeDark);
-            _tapeOff = Make(20, new Color(0.95f, 0.93f, 0.88f), TextAnchor.MiddleCenter, _tapeLight);
-            _rowSel = Make(24, ink, TextAnchor.MiddleLeft, _paperDark);
-            _tab = Make(20, ink, TextAnchor.MiddleCenter, _tapeLight);
-            _stylesReady = true;
-        }
-
-        // ------------------------------------------------------------ отрисовка
-
-        public override void OnGUI()
-        {
-            var ev = Event.current;
-            if (ev != null && ev.type == EventType.KeyDown)
-            {
-                if (ev.keyCode == ToggleKey) { SetOpen(!_open); ev.Use(); }
-                else if (_open && ev.keyCode == KeyCode.Escape) { SetOpen(false); ev.Use(); }
-            }
-
-            if (ev != null && ev.type == EventType.KeyDown && ev.keyCode == KeyCode.F9) DumpUi();
-
-            InitStyles();
-
-            // Масштаб под разрешение (база 1920x1080)
-            float k = Screen.height / 1080f;
-            var oldMatrix = GUI.matrix;
-            GUI.matrix = Matrix4x4.Scale(new Vector3(k, k, 1f));
-            float sw = Screen.width / k, sh = Screen.height / k;
-
-            if (!_open)
-            {
-                // Кнопка "Mods" вместо пункта меню: показываем, когда курсор виден (меню/пауза).
-                if (_showButton.Value && Cursor.visible && !_injectedEver)
-                {
-                    if (GUI.Button(new Rect(sw - 180, 12, 160, 44), "Mods", _tapeOn))
-                        SetOpen(true);
-                }
-                GUI.matrix = oldMatrix;
-                return;
-            }
-
-            GUI.DrawTexture(new Rect(0, 0, sw, sh), _dim);
-
-            float bw = 1300, bh = 760;
-            var book = new Rect((sw - bw) / 2, (sh - bh) / 2, bw, bh);
-            GUI.DrawTexture(book, _paper);
-            GUI.DrawTexture(new Rect(book.center.x - 2, book.y, 4, bh), _paperDark); // корешок
-
-            var left = new Rect(book.x + 50, book.y + 40, bw / 2 - 90, bh - 80);
-            var right = new Rect(book.center.x + 40, book.y + 40, bw / 2 - 90, bh - 80);
-
-            var mods = GetMods();
-            if (_selected >= mods.Count) _selected = 0;
-
-            DrawLeft(left, mods);
-            DrawRight(right, mods.Count > 0 ? mods[_selected] : null);
-
-            if (GUI.Button(new Rect(book.xMax - 150, book.y + 6, 130, 34), "Close", _tab))
-                SetOpen(false);
-
-            // Поглощаем клики по окну, чтобы они не уходили в игру.
-            if (ev != null && (ev.type == EventType.MouseDown || ev.type == EventType.MouseUp) && book.Contains(ev.mousePosition))
-                ev.Use();
-
-            GUI.matrix = oldMatrix;
-        }
-
-        private void DrawLeft(Rect r, List<ModInfo> mods)
-        {
-            GUI.Label(new Rect(r.x, r.y, r.width, 44), $"Mod Manager  ({mods.Count})", _title);
-            GUI.DrawTexture(new Rect(r.x, r.y + 48, r.width, 2), _line);
-
-            var view = new Rect(r.x, r.y + 56, r.width, r.height - 56);
-            const float rowH = 50;
-            var content = new Rect(0, 0, view.width - 20, Math.Max(view.height, mods.Count * rowH));
-            _listScroll = GUI.BeginScrollView(view, _listScroll, content);
-            for (int i = 0; i < mods.Count; i++)
-            {
-                var row = new Rect(0, i * rowH, content.width, rowH - 4);
-                bool sel = i == _selected;
-                if (GUI.Button(row, "  " + mods[i].Name, sel ? _rowSel : _label))
-                    _selected = i;
-                // Состояние: мод на лету выключить нельзя -> "Always On" как в журнале
-                GUI.Box(new Rect(row.xMax - 130, row.y + 8, 120, 30), "Always On", _tapeOn);
-                GUI.DrawTexture(new Rect(0, row.yMax + 1, content.width, 1), _line);
-            }
-            GUI.EndScrollView();
-        }
-
-        private void DrawRight(Rect r, ModInfo mod)
-        {
-            if (mod == null)
-            {
-                GUI.Label(r, "No mods loaded", _title);
-                return;
-            }
-
-            GUI.Label(new Rect(r.x, r.y, r.width, 44), mod.Name, _title);
-            GUI.Label(new Rect(r.x, r.y + 40, r.width, 26),
-                $"by {mod.Author}   v{mod.Version}{(mod.IsPlugin ? "   [plugin]" : "")}", _small);
-            GUI.DrawTexture(new Rect(r.x, r.y + 72, r.width, 2), _line);
-
-            var settings = GetSettings(mod);
-            var view = new Rect(r.x, r.y + 80, r.width, r.height - 80);
-
-            if (settings.Count == 0)
-            {
-                GUI.Label(view, "У этого мода нет настроек Mod Manager.\n(тег #mm в Description записи MelonPreferences)", _small);
-                return;
-            }
-
-            const float rowH = 56;
-            var content = new Rect(0, 0, view.width - 20, Math.Max(view.height, settings.Count * rowH));
-            _setScroll = GUI.BeginScrollView(view, _setScroll, content);
-            for (int i = 0; i < settings.Count; i++)
-            {
-                var e = settings[i];
-                float y = i * rowH;
-                GUI.Label(new Rect(0, y, content.width - 270, rowH - 6), Caption(e), _label);
-                DrawControl(new Rect(content.width - 260, y + 8, 260, 34), e);
-                GUI.DrawTexture(new Rect(0, y + rowH - 3, content.width, 1), _line);
-            }
-            GUI.EndScrollView();
-        }
-
-        private void DrawControl(Rect r, MelonPreferences_Entry e)
-        {
-            object v = e.BoxedValue;
-            object nv = v;
-
-            if (v is bool b)
-            {
-                float w = (r.width - 10) / 2;
-                if (GUI.Button(new Rect(r.x, r.y, w, r.height), "On", b ? _tapeOn : _tapeOff)) nv = true;
-                if (GUI.Button(new Rect(r.x + w + 10, r.y, w, r.height), "Off", b ? _tapeOff : _tapeOn)) nv = false;
-            }
-            else if (v is int i)
-            {
-                if (GUI.Button(new Rect(r.x, r.y, 50, r.height), "-", _tapeOn)) nv = i - 1;
-                GUI.Label(new Rect(r.x + 50, r.y, r.width - 100, r.height), i.ToString(), CenterLabel());
-                if (GUI.Button(new Rect(r.xMax - 50, r.y, 50, r.height), "+", _tapeOn)) nv = i + 1;
-            }
-            else if (v is float f)
-            {
-                if (GUI.Button(new Rect(r.x, r.y, 50, r.height), "-", _tapeOn)) nv = (float)Math.Round(f - 0.1f, 2);
-                GUI.Label(new Rect(r.x + 50, r.y, r.width - 100, r.height), f.ToString("0.0#"), CenterLabel());
-                if (GUI.Button(new Rect(r.xMax - 50, r.y, 50, r.height), "+", _tapeOn)) nv = (float)Math.Round(f + 0.1f, 2);
-            }
-            else if (v != null && v.GetType().IsEnum)
-            {
-                if (GUI.Button(r, v.ToString(), _tapeOn))
-                {
-                    var vals = Enum.GetValues(v.GetType());
-                    int idx = Array.IndexOf(vals, v);
-                    nv = vals.GetValue((idx + 1) % vals.Length);
-                }
-            }
-
-            if (!Equals(nv, v))
-            {
-                try
-                {
-                    e.BoxedValue = nv;
-                    MelonPreferences.Save();
-                }
-                catch (Exception ex) { LoggerInstance.Warning($"Не удалось применить {e.Identifier}: {ex.Message}"); }
-            }
-        }
-
-        private GUIStyle _center;
-        private GUIStyle CenterLabel()
-        {
-            if (_center == null)
-            {
-                _center = new GUIStyle(_label) { alignment = TextAnchor.MiddleCenter };
-            }
-            return _center;
         }
     }
 }
