@@ -1,46 +1,47 @@
 # PhasmoModManager
 
-Мод-менеджер для **Phasmophobia** на **MelonLoader**, выполненный в стиле игрового журнала. Показывает список всех загруженных модов и плагинов и позволяет менять их настройки прямо из игры без сторонних зависимостей.
+A journal-styled Mod Manager for **Phasmophobia** built on **MelonLoader**. It lists all loaded mods and plugins and lets you configure their settings in-game with zero hard dependencies.
 
-## Целевые версии
+## Target Versions
 
-- **Игра:** Phasmophobia (`0.21.1.0`, Unity `6000.0.71f1`, IL2CPP)
-- **Загрузчик модов:** MelonLoader `v0.7.2` (Open-Beta, `net6`)
-- **Целевой фреймворк:** `net6.0`
-- **SDK для сборки:** .NET SDK 6.0 / 8.0 (проверено на .NET SDK `8.0.428`)
+- **Game:** Phasmophobia (`0.21.1.0`, Unity `6000.0.71f1`, IL2CPP)
+- **Mod Loader:** MelonLoader `v0.7.2` (Open-Beta, `net6`)
+- **Target Framework:** `net6.0`
+- **Build SDK:** .NET SDK 6.0 / 8.0 (tested with .NET SDK `8.0.428`)
 
-## Возможности
+## Features
 
-- Добавляет кнопку **Mods** в `PauseMenuController.mainMenu` (клонирует стиль, шрифт и спрайты родной кнопки паузы, отключает локализацию на клоне).
-- Отображает все загруженные моды (`MelonMod`) и плагины (`MelonPlugin`) с автором и версией.
-- Показывает и сохраняет настройки модов из `MelonPreferences` (`bool`, `int`, `float`, `enum`).
-- Хоткеи:
-  - `F10` — открыть/закрыть окно менеджера
-  - `Esc` — закрыть окно
-  - `F9` — сохранить дамп активных Canvas UI в `UserData/ModManager_UIDump.txt`
+- Injects a **Mods** button into `PauseMenuController.mainMenu` (clones the native pause button's style, font, and sprites, and disables localization components on the clone).
+- Displays all loaded `MelonMod` and `MelonPlugin` instances with their author and version.
+- Reads and saves mod settings via `MelonPreferences` (`bool`, `int`, `float`, `enum`).
+- Hotkeys:
+  - `F10` — open/close the Mod Manager window
+  - `Esc` — close the window
+  - `F9` — dump active UI Canvas hierarchy to `UserData/ModManager_UIDump.txt`
 
-## Сборка
+## Building
 
-### Требования
+### Prerequisites
 
-1. Установленный **MelonLoader 0.7.2** в папке с игрой Phasmophobia.
-2. Игра должна быть запущена хотя бы один раз с MelonLoader, чтобы сгенерировались папки:
+1. **MelonLoader 0.7.2** installed in your Phasmophobia directory.
+2. Launch the game at least once with MelonLoader so that these directories are generated:
    - `MelonLoader/net6/` (`MelonLoader.dll`, `0Harmony.dll`, `Il2CppInterop.Runtime.dll`)
-   - `MelonLoader/Il2CppAssemblies/` (`Assembly-CSharp.dll`, `Il2Cppmscorlib.dll`, модули Unity и `Unity.TextMeshPro.dll`)
-3. Установленный **.NET SDK** (например, 8.0).
+   - `MelonLoader/Il2CppAssemblies/` (`Assembly-CSharp.dll`, `Il2Cppmscorlib.dll`, Unity modules, and `Unity.TextMeshPro.dll`)
+3. **.NET SDK** (e.g., 8.0) installed.
 
-### Команда сборки
+### Build Command
 
-По умолчанию в [PhasmoModManager.csproj](PhasmoModManager.csproj) указан путь `C:\Program Files (x86)\Steam\steamapps\common\Phasmophobia`. Если игра установлена в другом месте, передайте параметр `PhasmoPath`:
+By default, [PhasmoModManager.csproj](PhasmoModManager.csproj) points to `C:\Program Files (x86)\Steam\steamapps\common\Phasmophobia`. If your game is installed elsewhere, pass `PhasmoPath`:
 
 ```powershell
 dotnet build -c Release -p:PhasmoPath="D:\SteamLibrary\steamapps\common\Phasmophobia"
 ```
 
-После успешной сборки `PhasmoModManager.dll` автоматически копируется в `<PhasmoPath>\Mods\` (если эта папка существует).
+After a successful build, `PhasmoModManager.dll` is automatically copied into `<PhasmoPath>\Mods\` (if that folder exists).
 
-## Документация для разработчиков модов
+## Documentation for Mod Developers
 
-Подробное описание стандарта настроек, сопоставления категорий, поддерживаемых типов и примеров кода вынесено на вики-страницу:
+For details on the `#mm` settings standard, category matching, supported types, and C# code examples, see the documentation:
 
-- [Руководство по настройке и добавлению категорий (Wiki)](wiki/Mod-Settings-Guide.md)
+- [GitHub Wiki (Mod Settings & Categories Guide)](https://github.com/PadhiyDyx/Phasmphobia-Mods-Settings-MelonLoader/wiki)
+- [Local Copy (wiki/Mod-Settings-Guide.md)](wiki/Mod-Settings-Guide.md)
