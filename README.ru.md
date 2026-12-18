@@ -47,4 +47,3 @@ dotnet build -c Release -p:PhasmoPath="D:\SteamLibrary\steamapps\common\Phasmoph
 
 - [GitHub Wiki (Русский)](https://github.com/PadhiyDyx/Phasmphobia-Mods-Settings-MelonLoader/wiki/Home-RU)
 - [GitHub Wiki (English)](https://github.com/PadhiyDyx/Phasmphobia-Mods-Settings-MelonLoader/wiki)
-- [Локальная копия (wiki/Mod-Settings-Guide.md)](wiki/Mod-Settings-Guide.md)

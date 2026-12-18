@@ -47,4 +47,3 @@ For details on the `#mm` settings standard, category matching, supported types, 
 
 - [GitHub Wiki (English)](https://github.com/PadhiyDyx/Phasmphobia-Mods-Settings-MelonLoader/wiki)
 - [GitHub Wiki (Русский)](https://github.com/PadhiyDyx/Phasmphobia-Mods-Settings-MelonLoader/wiki/Home-RU)
-- [Local Copy (wiki/Mod-Settings-Guide.md)](wiki/Mod-Settings-Guide.md)
